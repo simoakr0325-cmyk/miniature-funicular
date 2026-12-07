@@ -59,6 +59,7 @@
     </div>
     <div id="seltools" class="seltools" role="toolbar" aria-label="選んだ部材" hidden>
       <button type="button" data-sel="dup" title="複製（Ctrl+D）">複製</button>
+      <button type="button" data-sel="dims" title="辺ごとに実測の長さを入れる">寸法</button>
       <button type="button" data-sel="rot" title="左へ 90° 回す" aria-label="左へ 90° 回す">⟲</button>
       <button type="button" data-sel="del" class="danger" title="削除（Delete）">削除</button>
       <button type="button" data-sel="panel" class="only-narrow">詳細</button>
@@ -77,6 +78,15 @@
       <div id="shape-switch" class="seg" role="group" aria-label="形" hidden>
         <button type="button" data-shape="poly" aria-pressed="true">多角形</button>
         <button type="button" data-shape="rect" aria-pressed="false">四角</button>
+        <button type="button" data-shape="sketch" aria-pressed="false">手描き</button>
+      </div>
+      <div id="sketch-style" class="seg" role="group" aria-label="手描きの整え方" hidden>
+        <button type="button" data-style="straight" aria-pressed="true">直線に</button>
+        <button type="button" data-style="curve" aria-pressed="false">曲線のまま</button>
+      </div>
+      <div id="dim-ctl" class="seg" role="group" aria-label="寸法を入れる" hidden>
+        <button type="button" data-dim="prev">前の辺</button>
+        <button type="button" data-dim="square">水平・垂直に</button>
       </div>
       <label class="len"><span class="vh">長さ（mm）</span>
         <input id="len" type="text" inputmode="decimal" autocomplete="off" placeholder="長さ mm" enterkeyhint="done">
@@ -110,6 +120,9 @@
     <table class="keys"><tbody>
       <tr><th>道具</th><td><kbd>V</kbd> 選ぶ　<kbd>S</kbd> 敷地　<kbd>B</kbd> 建物　<kbd>P</kbd> 舗装　<kbd>L</kbd> 植栽帯　<kbd>T</kbd> 樹木　<kbd>R</kbd> 景石　<kbd>W</kbd> 塀　<kbd>C</kbd> 縁石　<kbd>H</kbd> 高さ点　<kbd>D</kbd> 寸法　<kbd>X</kbd> 文字</td></tr>
       <tr><th>描く</th><td>点を押す／数字を打って <kbd>Enter</kbd> で長さ（<code>3000,90</code> で角度も）／<kbd>Enter</kbd> で閉じる／<kbd>Backspace</kbd> で一点戻る／<kbd>Shift</kbd> で 45°／<kbd>Alt</kbd> で吸着なし</td></tr>
+      <tr><th>手描き</th><td>描く道具で「手描き」を選び、指かペンでなぞる。離すと「直線に」なら水平・垂直をそろえた図形、「曲線のまま」ならなめらかな形に整う</td></tr>
+      <tr><th>実測を入れる</th><td>部材を選んで「寸法」。光った辺の実測を打って <kbd>Enter</kbd>、次の辺へ進む。辺を押せばその辺へ。「水平・垂直に」でその辺をそろえる</td></tr>
+      <tr><th>手書きメモ</th><td><kbd>M</kbd>。図の上に赤ペンで書き込む（数量・見積・図面には入らない。画層「メモ」で隠せる）</td></tr>
       <tr><th>指で正確に</th><td>押したまま少し待つと虫眼鏡。指を動かして合わせ、離した所に置く（角を引くときも出る）</td></tr>
       <tr><th>吸着</th><td>右下の方眼ボタン・<kbd>G</kbd> で方眼に吸着（既定は切）／角ボタン・<kbd>K</kbd> で部材の角・下図の点に吸着</td></tr>
       <tr><th>少し動かす</th><td>選んだ部材・角を矢印キーで 10 mm（<kbd>Shift</kbd> 100 mm・<kbd>Alt</kbd> 1 mm）</td></tr>

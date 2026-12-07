@@ -22,6 +22,7 @@ import * as SP from './species.js';
 import { makeZip } from './zip.js';
 import { sampleDoc } from './sample.js';
 import * as SYNC from './sync.js';
+import * as SK from './sketch.js';
 import * as EST from './estimate.js';
 import { fillEstimate, inspectTemplate } from './xlsx.js';
 import { pointInPolygon, bulgeThrough, densify } from './geometry.js';
@@ -39,6 +40,7 @@ const TOOLS = [
   { id: 'select', label: '選ぶ', key: 'V' },
   { id: 'shikichi', key: 'S' }, { id: 'tatemono', key: 'B' }, { id: 'hoso', key: 'P' }, { id: 'shokusaitai', key: 'L' }, { id: 'jumoku', key: 'T' },
   { id: 'keiseki', key: 'R' }, { id: 'hei', key: 'W' }, { id: 'enseki', key: 'C' }, { id: 'takasa', key: 'H' }, { id: 'sunpo', key: 'D' }, { id: 'moji', key: 'X' },
+  { id: 'memo', label: 'メモ', key: 'M' },
   { id: 'coord', label: '座標', action: true, title: '座標で入力（平面直角座標）' },
   { id: 'underlay', label: '下図', action: true, title: '下図を敷く（測量図 PDF・写真）' },
 ];
@@ -51,7 +53,12 @@ const HINTS = {
   point: '位置を押して、右で高さを入れる',
   dim: '始点・終点を押し、最後に寸法線の位置を押す',
   text: '置く位置を押す',
+  sketch: '指かペンでなぞる。離すと図形に整える',
+  memo: '指かペンで書き込む（図面・数量には入らない）',
 };
+
+// 手描きの整え方の既定（植栽帯・景石は曲線のまま、ほかは直線に）
+const SKETCH_CURVE = new Set(['shokusaitai', 'keiseki']);
 
 const state = {
   doc: createDoc(),
@@ -64,6 +71,10 @@ const state = {
   box: null, // 範囲選択の枠（画面の px）
   snap: null,
   lastTreeR: 750,
+  lineShape: 'poly', // 線の部材の描き方（poly | sketch）
+  sketchStyle: {}, // 部材ごとの手描きの整え方（straight | curve）
+  stroke: null, // 手描きの途中の筆跡（世界の点）
+  dimMode: null, // 実測の寸法を入れている間：{ id, i }
   ulMode: null, // 下図の調整中：{ type: 'move' | 'length' | 'align', id, pts }
   sheetMode: false, // 図面の枠を決めている間
 };
@@ -87,7 +98,7 @@ function render() {
     const v = currentView();
     syncUnderlays(ulG, liveUnderlays(state.doc), v, blobUrls, state.ulMode?.id);
     sceneG.innerHTML = renderScene(state, v);
-    overlayG.innerHTML = sheetOverlay(v) + renderOverlay(state, v) + ulOverlay(v);
+    overlayG.innerHTML = sheetOverlay(v) + renderOverlay(state, v) + ulOverlay(v) + sketchOverlay(v);
     $('empty-hint').hidden = live(state.doc).length > 0 || liveUnderlays(state.doc).length > 0 || !!state.draft || !!state.ulMode || state.sheetMode;
     $('btn-undo').disabled = !undoStack.length;
     $('btn-redo').disabled = !redoStack.length;
@@ -101,7 +112,8 @@ function render() {
 function placeSelTools(v) {
   const box = $('seltools');
   const els = selectedEls();
-  if (!els.length || state.draft || state.sheetMode || state.ulMode || gesture || state.tool !== 'select') { box.hidden = true; return; }
+  if (!els.length || state.draft || state.sheetMode || state.ulMode || state.dimMode || gesture || state.tool !== 'select') { box.hidden = true; return; }
+  box.querySelector('[data-sel="dims"]').hidden = !(els.length === 1 && ['polygon', 'polyline'].includes(geomOf(els[0].kind)) && els[0].kind !== 'memo');
   const pts = els.flatMap((e) => (e.r ? [[e.pts[0][0] - e.r, e.pts[0][1] - e.r], [e.pts[0][0] + e.r, e.pts[0][1] + e.r]] : e.pts)).map((p) => v.toS(p));
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
   box.hidden = false;
@@ -115,7 +127,126 @@ function placeSelTools(v) {
 
 function renderOverlayOnly() {
   const v = currentView();
-  overlayG.innerHTML = sheetOverlay(v) + renderOverlay(state, v) + ulOverlay(v);
+  overlayG.innerHTML = sheetOverlay(v) + renderOverlay(state, v) + ulOverlay(v) + sketchOverlay(v);
+}
+
+// 手描きの途中の筆跡と、寸法を入れている辺
+function sketchOverlay(v) {
+  const out = [];
+  const f1 = (n) => Math.round(n * 10) / 10;
+  if (state.stroke?.length > 1) out.push(`<path class="stroke-live" d="M${state.stroke.map((p) => v.toS(p).map(f1).join(' ')).join('L')}"/>`);
+  const m = state.dimMode && byId(state.dimMode.id);
+  if (m) {
+    const n = m.pts.length, a = m.pts[state.dimMode.i], b = m.pts[(state.dimMode.i + 1) % n];
+    const [sa, sb] = [v.toS(a), v.toS(b)];
+    out.push(`<path class="dim-edge" d="M${sa.map(f1).join(' ')}L${sb.map(f1).join(' ')}"/>`);
+    const mid = [(sa[0] + sb[0]) / 2, (sa[1] + sb[1]) / 2];
+    out.push(`<text class="lbl dim-edge-lbl" x="${f1(mid[0])}" y="${f1(mid[1] - 10)}" text-anchor="middle">${state.dimMode.i + 1}：${Math.round(SK.edgeLength(m.pts, state.dimMode.i))}</text>`);
+  }
+  return out.join('');
+}
+
+// ---------- 手描き ----------
+
+const sketchStyleOf = (kind) => state.sketchStyle[kind] || (SKETCH_CURVE.has(kind) ? 'curve' : 'straight');
+
+// なぞり終えた筆跡を、今の道具の部材に整えて置く。
+function finishStroke(stroke) {
+  const d = state.draft;
+  render();
+  if (!d || stroke.length < 2) return;
+  const v = currentView();
+  const sLen = stroke.reduce((s, p, i) => (i ? s + dist(p, stroke[i - 1]) : 0), 0) * v.scale;
+  if (sLen < 12) return; // 押しただけ
+  const g = geomOf(d.kind);
+  const closed = g === 'polygon';
+  const style = d.kind === 'memo' ? 'raw' : sketchStyleOf(d.kind);
+  const pts = SK.sketchToShape(stroke, { closed, style, tol: 7 / v.scale });
+  if (pts.length < (closed ? 3 : 2)) {
+    toast('もう少し大きく描いてください');
+    return;
+  }
+  addElement(createElement(d.kind, pts));
+  if (d.kind !== 'memo' && style === 'straight') toast('整えました。「選ぶ」で選んで「寸法」から、辺ごとに実測を入れられます');
+}
+
+// ---------- 実測の寸法を辺ごとに入れる ----------
+
+const segCount = (el) => (geomOf(el.kind) === 'polygon' ? el.pts.length : el.pts.length - 1);
+
+function startDimMode() {
+  const el = selectedEls()[0];
+  if (!el || !['polygon', 'polyline'].includes(geomOf(el.kind)) || el.kind === 'memo') return;
+  state.dimMode = { id: el.id, i: 0 };
+  updateCmd();
+  render();
+}
+function exitDimMode() {
+  if (!state.dimMode) return;
+  state.dimMode = null;
+  $('len').value = '';
+  updateCmd();
+  render();
+}
+function updateDimCmd() {
+  const m = state.dimMode, el = byId(m.id);
+  if (!el) return exitDimMode();
+  const n = segCount(el);
+  $('cmd').hidden = false;
+  $('shape-switch').hidden = true;
+  $('dim-ctl').hidden = false;
+  const closing = geomOf(el.kind) === 'polygon' && m.i === n - 1;
+  $('cmd-hint').textContent = `寸法を入れる：辺 ${m.i + 1}/${n}（今 ${Math.round(SK.edgeLength(el.pts, m.i)).toLocaleString('ja-JP')} mm${closing ? '・閉じる辺' : ''}）。実測を打って Enter。辺を押せばその辺へ`;
+  $('len').closest('label').hidden = false;
+  $('len').placeholder = '実測 mm';
+  $('cmd-done').hidden = false;
+  $('cmd-done').disabled = false;
+  $('cmd-done').textContent = '次の辺';
+  $('cmd-cancel').hidden = false;
+  $('cmd-cancel').textContent = '終わる';
+  if (matchMedia('(pointer: fine)').matches) requestAnimationFrame(() => $('len').focus());
+}
+function dimStep(k) {
+  const el = byId(state.dimMode.id);
+  const n = segCount(el);
+  state.dimMode.i = (state.dimMode.i + k + n) % n;
+  updateCmd();
+  renderOverlayOnly();
+}
+function applyDimLength(text) {
+  const L = Number(String(text).replace(/[０-９．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[,，\s]/g, ''));
+  if (!(L > 0)) { toast('長さを mm で入れてください'); return; }
+  const el = byId(state.dimMode.id);
+  const closed = geomOf(el.kind) === 'polygon';
+  commit(() => replaceEl({ ...el, pts: SK.setEdgeLength(el.pts, state.dimMode.i, L, closed).map((p) => [round(p[0]), round(p[1])]) }));
+  $('len').value = '';
+  if (state.dimMode.i === segCount(el) - 1) toast('最後の辺まで入れました');
+  dimStep(1);
+}
+function dimSquare() {
+  const el = byId(state.dimMode.id);
+  commit(() => replaceEl({ ...el, pts: SK.straightenEdge(el.pts, state.dimMode.i, geomOf(el.kind) === 'polygon').map((p) => [round(p[0]), round(p[1])]) }));
+  updateCmd();
+}
+// 寸法の間に押した所に近い辺へ移る
+function dimPick(sp) {
+  const el = byId(state.dimMode.id);
+  if (!el) return;
+  const v = currentView();
+  const n = el.pts.length, segs = segCount(el);
+  let best = -1, bd = 28;
+  for (let i = 0; i < segs; i++) {
+    const a = v.toS(el.pts[i]), b = v.toS(el.pts[(i + 1) % n]);
+    const ab = [b[0] - a[0], b[1] - a[1]], l2 = ab[0] ** 2 + ab[1] ** 2 || 1;
+    const t = Math.max(0, Math.min(1, ((sp[0] - a[0]) * ab[0] + (sp[1] - a[1]) * ab[1]) / l2));
+    const d = Math.hypot(sp[0] - a[0] - ab[0] * t, sp[1] - a[1] - ab[1] * t);
+    if (d < bd) { bd = d; best = i; }
+  }
+  if (best >= 0) {
+    state.dimMode.i = best;
+    updateCmd();
+    renderOverlayOnly();
+  }
 }
 
 // 図面の枠。枠の外を薄く覆い、表題欄の所を示す。
@@ -318,6 +449,7 @@ function select(ids, { add = false } = {}) {
     state.sel = [...set];
   } else state.sel = list;
   state.vsel = null;
+  if (state.dimMode && !state.sel.includes(state.dimMode.id)) exitDimMode();
   render();
   renderPanel();
 }
@@ -334,7 +466,8 @@ function setTool(id) {
   state.draft = null;
   cancelDraft();
   state.tool = id;
-  if (id !== 'select') state.draft = { kind: id, pts: [], cursor: null, shape: geomOf(id) === 'polygon' ? state.shape : 'poly' };
+  exitDimMode();
+  if (id !== 'select') state.draft = { kind: id, pts: [], cursor: null, shape: id === 'memo' ? 'sketch' : geomOf(id) === 'polygon' ? state.shape : geomOf(id) === 'polyline' ? state.lineShape : 'poly' };
   for (const b of $('tools').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tool === id));
   updateCmd();
   render();
@@ -349,8 +482,11 @@ function cancelDraft() {
 }
 
 function updateCmd() {
+  $('sketch-style').hidden = true;
+  $('dim-ctl').hidden = true;
   if (state.sheetMode) return updateSheetCmd();
   if (state.ulMode) return updateUlCmd();
+  if (state.dimMode) return updateDimCmd();
   $('cmd-done').textContent = '確定';
   $('cmd-cancel').textContent = '取消';
   $('len').placeholder = '長さ mm';
@@ -358,9 +494,20 @@ function updateCmd() {
   $('cmd').hidden = !d;
   if (!d) return;
   const g = geomOf(d.kind);
-  $('cmd-hint').textContent = `${KINDS[d.kind].label}：${HINTS[g === 'polygon' && d.shape === 'rect' ? 'rect' : g]}`;
-  $('shape-switch').hidden = g !== 'polygon';
+  const sk = d.shape === 'sketch';
+  $('cmd-hint').textContent = `${KINDS[d.kind].label}：${HINTS[d.kind === 'memo' ? 'memo' : sk ? 'sketch' : g === 'polygon' && d.shape === 'rect' ? 'rect' : g]}`;
+  $('shape-switch').hidden = d.kind === 'memo' || (g !== 'polygon' && g !== 'polyline');
   for (const b of $('shape-switch').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.shape === d.shape));
+  $('shape-switch').querySelector('[data-shape="poly"]').textContent = g === 'polyline' ? '点で' : '多角形';
+  $('shape-switch').querySelector('[data-shape="rect"]').hidden = g !== 'polygon';
+  $('sketch-style').hidden = !sk || d.kind === 'memo';
+  for (const b of $('sketch-style').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.style === sketchStyleOf(d.kind)));
+  if (sk) {
+    $('cmd-done').hidden = true;
+    $('len').closest('label').hidden = true;
+    $('cmd-cancel').hidden = true;
+    return;
+  }
   const multi = (g === 'polygon' && d.shape === 'poly') || g === 'polyline';
   $('cmd-done').hidden = !multi;
   $('cmd-done').disabled = d.pts.length < (g === 'polygon' ? 3 : 2);
@@ -472,6 +619,7 @@ svg.addEventListener('pointerdown', (e) => {
   if (pointers.size === 2) {
     clearTimeout(gesture?.hold);
     hideLoupe();
+    state.stroke = null;
     if (gesture?.type === 'box') state.box = null;
     if (gesture?.before) {
       restore(gesture.before);
@@ -510,6 +658,15 @@ svg.addEventListener('pointerdown', (e) => {
     gesture = state.ulMode.type === 'move' && ul
       ? { type: 'ulmove', start: sp, orig: { ...ul }, before: snapshot(), moved: false }
       : { type: 'place', start: sp, view0: { ...view } };
+    return;
+  }
+  if (state.dimMode) {
+    gesture = { type: 'place', start: sp, view0: { ...view } };
+    return;
+  }
+  if (state.draft?.shape === 'sketch') {
+    gesture = { type: 'stroke', pts: [v.toW(sp)], last: sp };
+    state.stroke = gesture.pts;
     return;
   }
   if (state.tool === 'select') {
@@ -633,6 +790,13 @@ svg.addEventListener('pointermove', (e) => {
     render();
     return;
   }
+  if (gesture?.type === 'stroke') {
+    if (dist(sp, gesture.last) < 2) return;
+    gesture.last = sp;
+    gesture.pts.push(v.toW(sp));
+    renderOverlayOnly();
+    return;
+  }
   if (gesture?.type === 'place' && gesture.precise) {
     preciseAt(sp, e);
     return;
@@ -738,6 +902,12 @@ function endPointer(e) {
   clearTimeout(g.hold);
   hideLoupe();
   gesture = null;
+  if (g.type === 'stroke') {
+    state.stroke = null;
+    if (e.type !== 'pointercancel') finishStroke(g.pts);
+    else renderOverlayOnly();
+    return;
+  }
   if (e.type === 'pointercancel') {
     if (state.box) {
       state.box = null;
@@ -794,7 +964,9 @@ function endPointer(e) {
     pushHistory(g.before);
     changed();
   }
-  if (g.type === 'place' && state.ulMode) {
+  if (g.type === 'place' && state.dimMode) {
+    dimPick(spOf(e));
+  } else if (g.type === 'place' && state.ulMode) {
     ulPick(spOf(e), e);
   } else if (g.type === 'place') {
     const s = snapAt(spOf(e), e);
@@ -848,6 +1020,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.target === $('len')) {
+    if (e.key === 'Enter' && state.dimMode) {
+      e.preventDefault();
+      if ($('len').value.trim()) applyDimLength($('len').value);
+      else dimStep(1);
+      return;
+    }
+    if (e.key === 'Escape' && state.dimMode) { exitDimMode(); return; }
     if (e.key === 'Enter' && state.ulMode) {
       e.preventDefault();
       applyLengthCalibration($('len').value);
@@ -886,7 +1065,8 @@ document.addEventListener('keydown', (e) => {
   if (mod) return;
   switch (e.key) {
     case 'Escape':
-      if (state.sheetMode) exitSheetMode();
+      if (state.dimMode) exitDimMode();
+      else if (state.sheetMode) exitSheetMode();
       else if (state.ulMode) exitUlMode();
       else if (state.draft?.pts.length) cancelDraft();
       else if (state.tool !== 'select') setTool('select');
@@ -2615,6 +2795,7 @@ const ICONS = `<svg width="0" height="0" style="position:absolute" aria-hidden="
 <symbol id="ico-takasa" viewBox="0 0 24 24"><path d="M5 14h8M9 10v8M15 8h5M17.5 5.5v5"/></symbol>
 <symbol id="ico-sunpo" viewBox="0 0 24 24"><path d="M4 7v10M20 7v10M4 12h16M6 14l-2-2 2-2M18 10l2 2-2 2"/></symbol>
 <symbol id="ico-moji" viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M9 19h6"/></symbol>
+<symbol id="ico-memo" viewBox="0 0 24 24"><path d="M4 18c2-1 3-5 5-5s1 4 3 4 3-7 5-7 2 3 3 3"/><path d="M15 4l4 4-9 9H6v-4z" stroke-width="1.2"/></symbol>
 <symbol id="ico-coord" viewBox="0 0 24 24"><path d="M4 20V4M4 20h16M8 16l4-7 6 3"/><circle cx="8" cy="16" r="1.4"/><circle cx="12" cy="9" r="1.4"/><circle cx="18" cy="12" r="1.4"/></symbol>
 <symbol id="ico-underlay" viewBox="0 0 24 24"><path d="M4 7l8-4 8 4-8 4zM4 12l8 4 8-4M4 17l8 4 8-4"/></symbol>
 </defs></svg>`;
@@ -2632,6 +2813,7 @@ $('seltools').onclick = (ev) => {
   const a = ev.target.closest('[data-sel]')?.dataset.sel;
   if (a === 'dup') duplicateSelected();
   else if (a === 'rot') rotateSelected(90);
+  else if (a === 'dims') startDimMode();
   else if (a === 'del') deleteSelected();
   else if (a === 'panel') togglePanel(true);
 };
@@ -2652,7 +2834,7 @@ $('empty-hint').onclick = (ev) => {
 $('btn-site').onclick = showSites;
 $('btn-vault').onclick = showVault;
 $('btn-panel').onclick = () => togglePanel();
-$('cmd-done').onclick = () => (state.sheetMode ? exportPdf('share') : state.ulMode ? exitUlMode() : finishDraft());
+$('cmd-done').onclick = () => (state.dimMode ? ($('len').value.trim() ? applyDimLength($('len').value) : dimStep(1)) : state.sheetMode ? exportPdf('share') : state.ulMode ? exitUlMode() : finishDraft());
 $('btn-sheet').onclick = () => (state.sheetMode ? exitSheetMode() : startSheetMode());
 
 // 見本の庭を開く（今の図は端末に残る）
@@ -2715,6 +2897,7 @@ $('v3d-save').onclick = async () => {
   }
 };
 $('cmd-cancel').onclick = () => {
+  if (state.dimMode) return exitDimMode();
   if (state.sheetMode) return exitSheetMode();
   if (state.ulMode?.type === 'move') {
     // 動かし始めてからの分を元に戻す。
@@ -2732,11 +2915,24 @@ $('ul-input').onchange = async (ev) => {
 $('shape-switch').onclick = (ev) => {
   const b = ev.target.closest('[data-shape]');
   if (!b || !state.draft) return;
-  state.shape = b.dataset.shape;
-  state.draft.shape = state.shape;
+  if (geomOf(state.draft.kind) === 'polyline') state.lineShape = b.dataset.shape;
+  else state.shape = b.dataset.shape;
+  state.draft.shape = b.dataset.shape;
   state.draft.pts = [];
   updateCmd();
   render();
+};
+$('sketch-style').onclick = (ev) => {
+  const b = ev.target.closest('[data-style]');
+  if (!b || !state.draft) return;
+  state.sketchStyle[state.draft.kind] = b.dataset.style;
+  updateCmd();
+};
+$('dim-ctl').onclick = (ev) => {
+  const a = ev.target.closest('[data-dim]')?.dataset.dim;
+  if (!state.dimMode) return;
+  if (a === 'prev') dimStep(-1);
+  if (a === 'square') dimSquare();
 };
 new ResizeObserver(() => render()).observe(svg);
 document.addEventListener('visibilitychange', () => {

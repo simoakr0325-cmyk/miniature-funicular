@@ -389,7 +389,7 @@ function drawSheetBody(pg, doc, sheet, images, date, species, logo) {
   const P = (p) => worldToPaper(sheet, L, p);
   const f = L.frame;
   const hidden = new Set(doc.settings.hiddenLayers || []);
-  const els = sortedForDraw(live(doc)).filter((e) => !hidden.has(KINDS[e.kind].layer));
+  const els = sortedForDraw(live(doc)).filter((e) => !hidden.has(KINDS[e.kind].layer) && e.kind !== 'memo');
 
   pg.save().rect(f.x, f.y, f.w, f.h).clip();
   drawUnderlays(pg, doc, sheet, L, images);

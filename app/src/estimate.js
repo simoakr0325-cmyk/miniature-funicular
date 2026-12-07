@@ -134,7 +134,7 @@ export function buildEstimate(doc, { koushu = BUILTIN_KOUSHU, species = [], 諸�
   for (const el of live(doc)) {
     const def = KINDS[el.kind];
     const m = measure(el);
-    if (el.kind === 'jumoku' || def.layer === '注記' || el.kind === 'shikichi' || el.kind === 'tatemono') continue;
+    if (el.kind === 'jumoku' || def.layer === '注記' || def.layer === 'メモ' || el.kind === 'shikichi' || el.kind === 'tatemono') continue;
     const k = koushuFor(el, koushu);
     const area = (m.area || 0) / 1e6, peri = (m.perimeter || 0) / 1000, len = (m.length || 0) / 1000;
     if (k) {

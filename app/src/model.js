@@ -8,7 +8,7 @@ export const FORMAT = 'nawabari';
 export const FORMAT_VERSION = 1;
 
 // 画層は描く順（下から上）。
-export const LAYERS = ['敷地', '建物', '舗装', '植栽', '石', '構造物', '注記'];
+export const LAYERS = ['敷地', '建物', '舗装', '植栽', '石', '構造物', '注記', 'メモ'];
 
 // geom: polygon（面）/ polyline（線）/ circle（中心と半径）/ point / dim（寸法）/ text
 export const KINDS = {
@@ -27,6 +27,8 @@ export const KINDS = {
   takasa: { label: '高さ点', layer: '注記', geom: 'point', props: { 区分: '現況', 高さ: 0 }, choices: { 区分: ['現況', '計画'] } },
   sunpo: { label: '寸法', layer: '注記', geom: 'dim', props: {} },
   moji: { label: '文字', layer: '注記', geom: 'text', props: { 文字: '文字' } },
+  // 手書きのメモ（現場での書き込み）。数量・見積・3D・図面には入れない。
+  memo: { label: '手書きメモ', layer: 'メモ', geom: 'polyline', props: {} },
 };
 
 // 数値として扱う属性（入力欄を数値にし、読み込み時に数へ直す）。単位は mm。
